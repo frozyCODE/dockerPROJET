@@ -1,0 +1,155 @@
+# config commune a tous les services
+x-defaults: &defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+# infos de la bdd pour constant.php (app et sync)
+x-leed-db: &leed-db
+  LEED_DB_HOST: db
+  LEED_DB_NAME: ${DB_NAME}
+  LEED_DB_USER: ${DB_USER}
+  LEED_DB_PASSWORD: ${DB_PASSWORD}
+  LEED_DB_PREFIX: ${DB_PREFIX}
+
+services:
+  app:
+    <<: *defaults
+    build:
+      context: ./app
+      target: ${APP_ENV}
+      args:
+        PHP_VERSION: ${PHP_VERSION}
+        LEED_VERSION: ${LEED_VERSION}
+    image: leed-app:${LEED_VERSION}-${APP_ENV}
+    # install auto de leed (si pas deja fait) puis apache
+    command: sh -c "php /usr/local/bin/install-leed.php && exec apache2-foreground"
+    environment:
+      <<: *leed-db
+      LEED_ADMIN_LOGIN: ${LEED_ADMIN_LOGIN}
+      LEED_ADMIN_PASSWORD: ${LEED_ADMIN_PASSWORD}
+      LEED_URL: http://localhost:${LEED_PORT}/
+    ports:
+      - "${LEED_PORT}:8080"
+    volumes:
+      # que les plugins et update.json, le code vient de l'image
+      - leed_plugins:/var/www/html/plugins
+      - leed_data:/var/lib/leed
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+
+  # synchro des flux toutes les SYNC_INTERVAL secondes
+  sync:
+    <<: *defaults
+    build:
+      context: ./app
+      target: ${APP_ENV}
+      args:
+        PHP_VERSION: ${PHP_VERSION}
+        LEED_VERSION: ${LEED_VERSION}
+    command: sh -c "while true; do php action.php; sleep ${SYNC_INTERVAL}; done"
+    environment:
+      <<: *leed-db
+    volumes:
+      - leed_plugins:/var/www/html/plugins
+      - leed_data:/var/lib/leed
+    networks:
+      - frontend   # besoin d'internet pour les flux
+      - backend
+    depends_on:
+      app:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+
+  db:
+    <<: *defaults
+    image: mariadb:${MARIADB_VERSION}
+    environment:
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - backend    # que le reseau interne
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  # backup de la bdd dans ./backups
+  backup:
+    <<: *defaults
+    image: mariadb:${MARIADB_VERSION}
+    entrypoint: ["sh", "-c"]
+    # $$ pour que compose touche pas aux variables
+    command:
+      - |
+        while true; do
+          f=/backups/leed-$$(date +%F_%H-%M).sql.gz
+          if mariadb-dump -h db -u "$$DB_USER" --single-transaction "$$DB_NAME" | gzip > "$$f"; then
+            echo "[backup] $$f"
+          else
+            echo "[backup] échec"; rm -f "$$f"
+          fi
+          find /backups -name 'leed-*.sql.gz' -mtime +$$BACKUP_RETENTION_DAYS -delete
+          sleep $$BACKUP_INTERVAL
+        done
+    environment:
+      DB_USER: ${DB_USER}
+      DB_NAME: ${DB_NAME}
+      MYSQL_PWD: ${DB_PASSWORD}   # comme ca le mdp apparait pas dans la commande
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - ./backups:/backups
+    networks:
+      - backend
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+
+volumes:
+  db_data:
+  leed_plugins:
+  leed_data:
+
+networks:
+  frontend:
+  backend:
+    # pas d'acces a internet
+    internal: true
