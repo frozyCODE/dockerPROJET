@@ -110,27 +110,15 @@ services:
   backup:
     <<: *defaults
     image: mariadb:${MARIADB_VERSION}
-    entrypoint: ["sh", "-c"]
-    # $$ pour que compose touche pas aux variables
-    command:
-      - |
-        while true; do
-          f=/backups/leed-$$(date +%F_%H-%M).sql.gz
-          if mariadb-dump -h db -u "$$DB_USER" --single-transaction "$$DB_NAME" | gzip > "$$f"; then
-            echo "[backup] $$f"
-          else
-            echo "[backup] échec"; rm -f "$$f"
-          fi
-          find /backups -name 'leed-*.sql.gz' -mtime +$$BACKUP_RETENTION_DAYS -delete
-          sleep $$BACKUP_INTERVAL
-        done
+    entrypoint: ["sh", "/backup.sh"]
     environment:
       DB_USER: ${DB_USER}
       DB_NAME: ${DB_NAME}
       MYSQL_PWD: ${DB_PASSWORD}   # comme ca le mdp apparait pas dans la commande
-      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
-      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS}
     volumes:
+      - ./backup.sh:/backup.sh:ro
       - ./backups:/backups
     networks:
       - backend
